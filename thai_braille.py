@@ -88,7 +88,7 @@ def _break_before(cells, index, adjacent=False):
 
 
 def snapshot_cells(cells):
-    """เก็บรูปเซลล์และขอบคำของแต่ละเซลล์ไว้ก่อนตีความ"""
+    """เก็บรูปเซลล์และคำของแต่ละเซลล์ไว้ก่อนตีความ"""
     raw = []
     for index, cell in enumerate(cells):
         values = list(cell.get('dots', ()))
@@ -109,7 +109,7 @@ def snapshot_cells(cells):
 
 def lex_braille(cells):
     """เซลล์ -> (raw, tokens, atoms)
-
+    left - right แล้วแปรงตัวอักษรทีละเซลล์ และชนิด
     raw = ข้อมูลเซลล์, tokens = ตัวอักษรรายเซลล์ -> page_map,
     atoms = หน่วยพร้อมชนิดตัวอักษรสำหรับจัดพยางค์
     """

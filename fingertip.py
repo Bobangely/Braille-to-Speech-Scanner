@@ -173,7 +173,7 @@ class FingertipTracker:
 
 def _create_detector(model_path: Path):
     import mediapipe as mp
-
+ 
     if not Path(model_path).is_file():
         raise FileNotFoundError(f"Hand Landmarker model not found: {model_path}\nDownload: {MODEL_URL}")
     options = mp.tasks.vision.HandLandmarkerOptions(

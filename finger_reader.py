@@ -47,7 +47,7 @@ class FingerReader:
         self.status = 'waiting_page'
         self.last_events: list = []
         self._told: str | None = None
-        self._learner = PageLearner(required_maps)
+        self._learner = PageLearner(required_maps, fmt=fmt)
         self._finger: FingerState | None = None
         self.calibration = self.tip = None  # ค่าของเฟรมล่าสุด ใช้วาดภาพตัวอย่าง
         self._hand_seen_s = float('-inf')
@@ -121,7 +121,7 @@ class FingerReader:
             if not self._unreadable:
                 log.warning('page unreadable, check the light: %s', error)
             self._unreadable = True
-            self._learner = PageLearner(self.required_maps)
+            self._learner = PageLearner(self.required_maps, fmt=self.fmt)
             return
         self._unreadable = False
         page = self._learner.update(seen)
@@ -137,7 +137,7 @@ class FingerReader:
         if status != self.status:
             log.info('%s -> %s: %s', self.status, status, reason)
             self.status, self._told, self._finger = status, None, None
-            self._learner = PageLearner(self.required_maps)
+            self._learner = PageLearner(self.required_maps, fmt=self.fmt)
 
     def _tell(self, text: str) -> None:
         """พูดข้อความสถานะครั้งเดียวต่อหนึ่งสถานะ"""

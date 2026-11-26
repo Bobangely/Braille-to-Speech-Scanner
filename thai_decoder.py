@@ -19,7 +19,7 @@ def decode_thai_details(cells):
 
 
 def decode_thai(cells): #ถอดเซลล์เป็นข้อความไทย
-    return decode_thai_details(cells)['text']
+    return decode_thai_details(cells)['text'] 
 
 
 def thai_verbose(cells): #คืน token รายเซลล์ 

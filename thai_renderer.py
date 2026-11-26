@@ -1,4 +1,4 @@
-"""แปลงพยางค์ไทยที่แยกแล้วเป็นข้อความ โดยไม่ค้นเบรลล์และไม่ตัดพยางค์"""
+"""แปลงพยางค์ไทยที่แยกแล้วเป็นข้อความ โดยไม่ค้นเบรลล์และไม่ตัดพยางค์""" 
 
 from functools import lru_cache
 import json
@@ -9,10 +9,10 @@ import unicodedata
 CONSONANTS = set('กขฃคฅฆงจฉชซฌญฎฏฐฑฒณดตถทธนบปผฝพฟภมยรลวศษสหฬอฮ')
 TONES = set('่้๊๋')
 LEADING = {'เ': 'เอ', 'แ': 'แอ', 'โ': 'โอ', 'ไ': 'ไอ', 'ใ': 'ใอ'}
-# สระ (รูปไม่มีตัวสะกด, รูปมีตัวสะกด) None = มีตัวสะกดไม่ได้
+# สระ (รูปไม่มีตัวสะกด, รูปมีตัวสะกด) None = มีตัวสะกดไม่ได้ 
 # O พยัญชนะต้น  T วรรณยุกต์  F ตัวสะกด
 RULES = {
-    'อะ': ('{O}{T}ะ', '{O}ั{T}{F}'),
+    'อะ': ('{O}{T}ะ', '{O}ั{T}{F}'), 
     'อา': ('{O}{T}า', '{O}{T}า{F}'),
     'อิ': ('{O}ิ{T}', '{O}ิ{T}{F}'),
     'อี': ('{O}ี{T}', '{O}ี{T}{F}'),
@@ -65,7 +65,7 @@ class CompositionError(ValueError):
         super().__init__(status)
 
 
-def normalize_vowel(value):#แปลงรูปสระเป็นชื่อสระ
+def normalize_vowel(value):#แปลงรูปสระสัญลักษณ์เป็นชื่อสระ
     return ALIASES.get(value.replace('◌', '-'))
 
 
@@ -80,7 +80,7 @@ def _exceptions():
 def compose_syllable(onset, vowel, final=None, tone=None):
     """แปลงพยางค์ที่แยกแล้ว การประกอบที่ผิดจะเกิดสถานะแจ้ง"""
     vowel = normalize_vowel(vowel)
-    if vowel is None:
+    if vowel is None: 
         raise CompositionError('UNKNOWN_VOWEL')
     if not onset or any(c not in CONSONANTS for c in onset):
         raise CompositionError('AMBIGUOUS_SYLLABLE') #พยัญชนะต้น
@@ -105,12 +105,12 @@ def compose_syllable(onset, vowel, final=None, tone=None):
 
 def render_syllable(syllable): 
     #เช็คพยางค์ สัญลักษณ์ กับ สระ 
-    if 'literal' in syllable:
-        return syllable['literal']
+    if 'literal' in syllable: # เช็คช่องว่าง 
+        return syllable['literal'] 
     if syllable.get('vowel'):
-        return syllable.get('prefix', '') + compose_syllable(
+        return syllable.get('prefix', '') + compose_syllable( #พยางค์ปกติ
             syllable['onset'], syllable['vowel'], syllable.get('final'), syllable.get('tone'))
-    return syllable['onset'] + (syllable.get('tone') or '')
+    return syllable['onset'] + (syllable.get('tone') or '') #พยัญชนะเดี่ยว ไม่มีสระ
 
 
 def render_thai(parsed):
