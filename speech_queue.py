@@ -113,7 +113,9 @@ class SpeechQueue:
     def _quiet_cell(self, event: EnterCell) -> bool:
         """ในโหมด 'word' เซลล์ของคำยาวจะเงียบ ยกเว้นคำนั้นยังพูดไม่ได้"""
         word = self._word_of.get((event.line_id, event.cell_index))
+        # คำที่เป็นสัญลักษณ์จะไม่ถูกพูดตอนจบคำ จึงห้ามปิดเสียงชื่อเซลล์ของมัน
         return (self.mode == 'word' and word is not None
+                and symbol_name(self._words[word]) == self._words[word]
                 and self._word_cells[word] > self.spell_max_cells and self.ready(self._words[word]))
 
     def handle(self, events: list[EnterCell | FinishWord]) -> None:

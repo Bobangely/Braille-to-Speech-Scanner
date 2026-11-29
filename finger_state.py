@@ -1,6 +1,7 @@
 from dataclasses import dataclass
 
 from page_layout import CellSlot, LinePair, PageMap
+from thai_speech import ONE_SOUND_NAMES
 
 _EPS = 1e-9
 LINE_DWELL_S = 0.4  # มือที่เฉียดบรรทัดถัดไปต้องไม่เริ่มอ่านที่บรรทัดนั้น
@@ -114,7 +115,16 @@ class FingerState:
                 return [FinishWord(word, self.page.words[word])]
         return []
 
+    def _same_one_sound_word(self, line, cell) -> bool:
+        """เลื่อนไปอีกเซลล์ของคำเสียงเดียว (สระประสม ฤ ฦ) ที่เพิ่งพูด จึงไม่ต้องพูดซ้ำ"""
+        if self._held is None or cell.word_index is None:
+            return False
+        held_line, held = self._held
+        return (held_line == line and held.word_index == cell.word_index and held != cell
+                and self.page.words[cell.word_index] in ONE_SOUND_NAMES)
+
     def _promote(self, line, cell):
+        repeat = self._same_one_sound_word(line, cell)  # ต้องเช็กก่อนเปลี่ยน _held
         self._active, self._candidate = (line, cell), None
         self._held = self._active
         self._line_id = line.line_id
@@ -127,5 +137,7 @@ class FingerState:
         for key in [k for k in self._pending if k[1] != cell.word_index]:
             events += self._finish(line, key[1])
         self._pending.setdefault((line.line_id, cell.word_index), set()).add(cell.index)
+        if repeat:
+            return events
         self.entered_s = self._since
         return events + [EnterCell(line.line_id, cell.index, cell.name)]
