@@ -11,15 +11,19 @@ import logging
 import numpy as np
 
 from colored_braille import ColoredCellStream
+from config_thai import THAI_READING_MULTI_CELL, THAI_SPECIAL_MARKS, THAI_TONE_MARKS, THAI_VOWELS
 from decoder import decode_cells, decode_cells_verbose
 from page_calibration import DEFAULT_FORMAT, PageCalibration, PageFormat, warp_page
 from page_layout import CellSlot, LinePair, PageMap
 from thai_lexicon import word_from_cells
-from thai_speech import symbol_name
+from thai_speech import COMPOUND_VOWEL_NAMES, ONE_SOUND_NAMES, symbol_name
 
+_NO_CONSONANT_CELLS = {**THAI_VOWELS, **THAI_TONE_MARKS, **THAI_SPECIAL_MARKS}
 PX_PER_MM = 8.0
 UNKNOWN_WORD = 'ไม่ทราบ'
 _BAND_GAP_MM = 1.0  # ระยะเว้นระหว่างบรรทัดสีกับแถบนูน
+# หน้าสระจริง: ต้อง 0.06 ขึ้นไปจึงอ่าน "อา เว้น อิ" ถูก ใช้ 0.2 ให้ห่างจากขอบ
+_DRIFT_WEIGHT = 0.2
 word_source_log = logging.getLogger('word_source')  # บอกว่าคำนี้มาจากพจนานุกรมหรือกฎ parser
 _logged_words = set()  # ระบบอ่านหน้าซ้ำทุกวินาที จึงบันทึกแต่ละคำครั้งเดียว
 
@@ -28,6 +32,12 @@ def read_page(image, calibration: PageCalibration, fmt: PageFormat = DEFAULT_FOR
     flat = _blank_outside_zone(warp_page(image, calibration, fmt, px_per_mm=PX_PER_MM), fmt)
     dots, _ = ColoredCellStream().find_dots(flat)
     points = np.array([d['center'] for d in dots], dtype=float).reshape(-1, 2) / PX_PER_MM
+    return page_from_points(points, fmt)
+
+
+def page_from_points(points: np.ndarray, fmt: PageFormat = DEFAULT_FORMAT) -> PageMap:
+    """สร้าง PageMap จากจุดกึ่งกลาง (mm บนหน้า)"""
+    points = np.asarray(points, dtype=float).reshape(-1, 2)
     rows = _line_rows(points, fmt.dot_spacing_mm)
     tops = _line_tops(points, rows, fmt.dot_spacing_mm)
     lines, words = [], []
@@ -145,7 +155,8 @@ def _local_origins(xs: np.ndarray, origin: float, pitch: float, spacing: float) 
     Word เพิ่ม 'Expanded' เฉพาะระหว่างตัวอักษร เซลล์ในตัวอักษร 2 เซลล์จึงชิดกว่า
     และบรรทัดที่พิมพ์อาจเพี้ยนเกินครึ่งเซลล์ เมื่อไล่จากซ้ายไปขวา จุดเริ่มแต่ละจุด
     จะอยู่ไม่เกินครึ่งเซลล์จากจุดก่อนหน้า เลขเซลล์จึงตามการเพี้ยนแทนการกระโดดข้ามเซลล์
-    ถ้าเสมอกัน (คอลัมน์เดี่ยว) ใช้ค่าที่ใกล้จุดก่อนหน้าที่สุด
+    เซลล์คอลัมน์เดี่ยวบอกไม่ได้ว่าเป็นคอลัมน์ซ้ายหรือขวา ค่าที่ห่างจากจุดก่อนหน้าจึงถูกหักคะแนน
+    (``_DRIFT_WEIGHT``) ไม่ให้แนวเซลล์กระโดดครึ่งเซลล์เพราะระยะพิมพ์เพี้ยนไม่ถึง 1 mm
     """
     def error(near, candidate):
         phase = np.mod(near - candidate, pitch)
@@ -155,7 +166,7 @@ def _local_origins(xs: np.ndarray, origin: float, pitch: float, spacing: float) 
     for i in np.argsort(xs):
         near = xs[np.abs(xs - xs[i]) <= 2.5 * pitch]
         candidates = [c - pitch * np.round((c - reference) / pitch) for n in near for c in (n, n - spacing)]
-        reference = result[i] = min(candidates, key=lambda c: error(near, c) + 1e-3 * abs(c - reference))
+        reference = result[i] = min(candidates, key=lambda c: error(near, c) + _DRIFT_WEIGHT * abs(c - reference))
     return result
 
 
@@ -176,6 +187,8 @@ def _decode_words(slots: list[dict], words: list[str]) -> None:
     if current:
         groups.append(current)
     for group in groups:
+        if _decode_vowel_group(group, words):
+            continue
         cells = [dict(dots=slot['dots'], line_id=0, x=float(i), y=0.0, center=(float(i), 0.0))
                  for i, slot in enumerate(group)]
         known = word_from_cells(slot['dots'] for slot in group)
@@ -192,7 +205,36 @@ def _decode_words(slots: list[dict], words: list[str]) -> None:
             slot['word_index'] = len(words)
         by_parser = None if known else (UNKNOWN_WORD if unreadable else decode_cells(cells, 'thai'))
         _log_word_source(tuple(slot['dots'] for slot in group), known, by_parser)
-        words.append(known or by_parser)
+        word = known or by_parser
+        if word in ONE_SOUND_NAMES:  # ฤ ฤๅ ฦ ฦๅ: ทุกเซลล์ใช้ชื่อเดียวกัน ไม่พูดแยกทีละส่วน
+            for slot in group:
+                slot['name'] = ONE_SOUND_NAMES[word]
+        words.append(word)
+
+
+def _decode_vowel_group(slots: list[dict], words: list[str]) -> bool:
+    """หน้าฝึกสระ: กลุ่มที่ไม่มีพยัญชนะเลย อ่านชื่อทีละเซลล์จากตาราง คืน False ถ้าต้องใช้ตัวถอดปกติ
+
+    ตัวถอดปกติต้องมีพยัญชนะ สระประสมที่อยู่เดี่ยวๆ จึงกลายเป็น "ไม่ทราบ"
+    คำไทยในพจนานุกรมไม่มีคำไหนที่ไม่มีพยัญชนะ กฎนี้จึงไม่ชนกับคำจริง
+    """
+    dots = [slot['dots'] for slot in slots]
+    if any(cell not in _NO_CONSONANT_CELLS for cell in dots):
+        return False
+    if any(pair in THAI_READING_MULTI_CELL for pair in zip(dots, dots[1:])):  # ใ ๅ ( ) ใช้สองเซลล์
+        return False
+    chars = [_NO_CONSONANT_CELLS[cell] for cell in dots]
+    joined = ''.join(chars)
+    if joined in COMPOUND_VOWEL_NAMES:  # สระประสม: ทุกเซลล์ใช้ชื่อเดียวกัน
+        names, word = [COMPOUND_VOWEL_NAMES[joined]] * len(chars), joined
+    else:
+        names = [symbol_name(char) for char in chars]
+        word = joined if len(chars) == 1 else ' '.join(names)
+    # คำที่เป็นสัญลักษณ์ (เซลล์เดียวหรือสระประสม) คิวเสียงจะไม่พูดซ้ำตอนจบคำ
+    for slot, name in zip(slots, names):
+        slot['name'], slot['word_index'] = name, len(words)
+    words.append(word)
+    return True
 
 
 def _log_word_source(dots: tuple, known: str | None, by_parser: str | None) -> None:
@@ -226,22 +268,44 @@ def _dot_points_mm(page: PageMap, fmt: PageFormat) -> np.ndarray:
     return np.array(points, dtype=float).reshape(-1, 2)
 
 
-def page_signature(page_map: PageMap):
-    """เนื้อหาของหน้า โดยไม่สนตำแหน่งต่ำกว่ามิลลิเมตรที่สั่นระหว่างเฟรม"""
-    return tuple(tuple(c.dots for c in line.cells) for line in page_map.lines)
-
-
 class PageLearner:
-    """รับแผนที่หน้าเมื่ออ่านเซลล์ได้เหมือนเดิมติดกันครบ ``required`` ครั้ง"""
+    """รวมจุดจากหลายเฟรมแล้วโหวตทีละจุด
 
-    def __init__(self, required: int = 3):
-        self.required = required
-        self._signature = None
-        self._count = 0
+    จุดสีที่จางใกล้เกณฑ์ตรวจจับจะติดบ้างไม่ติดบ้างแทบทุกเฟรม และบางเฟรมมีจุดรบกวน
+    การรอให้ทั้งหน้าตรงกันทุกจุดหลายเฟรมติดกันจึงใช้เวลานาน จึงเก็บ ``frames`` เฟรมล่าสุด
+    แล้วเก็บเฉพาะจุดที่เห็นในอย่างน้อย ``required`` เฟรม ก่อนสร้างแผนที่หน้าจากจุดที่ผ่านโหวต
+    """
+
+    def __init__(self, required: int = 3, frames: int = 5, fmt: PageFormat = DEFAULT_FORMAT,
+                 tolerance_mm: float = 0.8):
+        self.required, self.frames, self.fmt, self.tolerance_mm = required, max(frames, required), fmt, tolerance_mm
+        self._seen: list[np.ndarray] = []
 
     def update(self, page_map: PageMap) -> PageMap | None:
-        signature = page_signature(page_map)
-        self._count = self._count + 1 if signature == self._signature else 1
-        self._signature = signature
-        # ภาพเบลอหรือมีของบังอ่านได้ 0 บรรทัดซ้ำกันได้ ต้องไม่นับเป็นหน้าที่เรียนสำเร็จ
-        return page_map if page_map.lines and self._count >= self.required else None
+        self._seen = [*self._seen, _dot_points_mm(page_map, self.fmt)][-self.frames:]
+        if len(self._seen) < self.frames:
+            return None
+        points = self._voted_points()
+        page = page_from_points(points, self.fmt) if len(points) else None
+        # ภาพเบลอหรือมีของบังอ่านได้ 0 บรรทัด ต้องไม่นับเป็นหน้าที่เรียนสำเร็จ
+        return page if page is not None and page.lines else None
+
+    def _voted_points(self) -> np.ndarray:
+        """กึ่งกลางของกลุ่มจุดที่มาจากอย่างน้อย ``required`` เฟรม"""
+        sums, counts, frames_of = [], [], []
+        for frame, points in enumerate(self._seen):
+            for point in points:
+                if sums:
+                    centers = np.array(sums) / np.array(counts)[:, None]
+                    distance = np.hypot(*(centers - point).T)
+                    nearest = int(np.argmin(distance))
+                    if distance[nearest] <= self.tolerance_mm:
+                        sums[nearest] = sums[nearest] + point
+                        counts[nearest] += 1
+                        frames_of[nearest].add(frame)
+                        continue
+                sums.append(np.array(point, dtype=float))
+                counts.append(1)
+                frames_of.append({frame})
+        kept = [s / c for s, c, f in zip(sums, counts, frames_of) if len(f) >= self.required]
+        return np.array(kept, dtype=float).reshape(-1, 2)

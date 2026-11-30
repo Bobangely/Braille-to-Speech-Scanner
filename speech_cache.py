@@ -22,6 +22,9 @@ ROOT = Path(__file__).resolve().parent
 log = logging.getLogger(__name__)
 VOICES = ROOT / 'voices'  # เสียงที่อัดเอง ชื่อไฟล์คือข้อความที่พูด เช่น กอไก่.wav
 WORD_RATE = '-25%'  # คำตอบให้ฟังชัด ส่วนชื่อเซลล์คงเดิมเพื่อให้ทันนิ้วที่เลื่อนต่อ
+LOUDNESS_DB = -14  # ความดังเฉลี่ยที่ต้องการของคำจาก Edge
+MAX_GAIN_DB = 9
+CEILING_DB = -1
 
 
 class CachedWavSpeaker:
@@ -78,6 +81,9 @@ class CachedWavSpeaker:
                         trim_leading_silence(path)
                     except (OSError, EOFError, wave.Error) as error:  # ไม่ใช่ PCM WAV: เล่นโดยไม่ตัดช่วงเงียบ
                         log.warning('cannot trim %s: %s', path.name, error)
+                    # คำอาจถูกพูดก่อนตัดเสร็จ ลบไฟล์เร่ง/ปรับความดังที่สร้างจากเสียงก่อนตัด
+                    for derived in path.parent.glob(f'{path.stem}_*.wav'):
+                        derived.unlink(missing_ok=True)
         return {t for t in texts if self._path(t).is_file()}
 
     def speak(self, text: str, lang: str = 'thai') -> bool:
@@ -86,6 +92,12 @@ class CachedWavSpeaker:
             log.warning('no prepared speech for %r', text)
             return False
         if self.volume > 0:
+            # เสียงคำจาก Edge เบาและดังไม่เท่ากัน ชื่อเซลล์และเสียงที่อัดเองคงเดิม
+            if self.backend == 'edge' and self.rate_of(text) and path.parent == self.cache_dir:
+                try:
+                    path = boost_loudness(path)
+                except (OSError, EOFError, wave.Error) as error:  # เสียงเบายังดีกว่าเงียบ
+                    log.warning('cannot boost %s: %s', path.name, error)
             self._play(at_volume(path, self.volume))
         return True
 
@@ -221,6 +233,45 @@ def _winsound_play(path: Path | None) -> None:
         winsound.PlaySound(str(path), winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
 
 
+def boost_loudness(path: Path) -> Path:
+    """``path`` ที่เร่งให้ดังเฉลี่ย ``LOUDNESS_DB`` และกดยอดเสียงไม่ให้แตก เก็บ cache ไว้ข้างกัน
+    คืน ``path`` เดิมถ้าไม่ต้องเร่ง"""
+    import numpy as np
+
+    boosted = path.with_name(f'{path.stem}_l{-LOUDNESS_DB}.wav')
+    if boosted.is_file():
+        return boosted
+    with wave.open(str(path)) as source:
+        params, frames = source.getparams(), source.readframes(source.getnframes())
+    if params.sampwidth != 2:
+        return path
+    samples = np.frombuffer(frames, np.int16).astype(np.float32) / 32768
+    # วัดเฉพาะช่วงที่ไม่เงียบ ช่วงเว้นวรรคจึงไม่ทำให้คำดูเบากว่าจริง
+    blocks = samples[:len(samples) // 480 * 480].reshape(-1, 480)
+    levels = np.sqrt((blocks ** 2).mean(axis=1))
+    levels = levels[levels > 0.01]
+    if not len(levels):
+        return path
+    gain = min(10 ** (LOUDNESS_DB / 20) / np.sqrt((levels ** 2).mean()), 10 ** (MAX_GAIN_DB / 20))
+    if gain <= 1:
+        return path
+    samples = samples * gain
+    knee, ceiling = 0.6, 10 ** (CEILING_DB / 20)
+    over = np.maximum(np.abs(samples) - knee, 0)
+    soft = knee + (ceiling - knee) * np.tanh(over / (ceiling - knee))
+    samples = np.where(over > 0, np.sign(samples) * soft, samples)
+    _write_wav(boosted, params, (samples * 32768).astype(np.int16))
+    return boosted
+
+
+def _write_wav(path: Path, params, samples) -> None:
+    partial = path.with_suffix('.tmp')  # ไฟล์ที่เขียนไม่จบต้องไม่ถูกนับเป็นไฟล์สมบูรณ์
+    with wave.open(str(partial), 'wb') as out:
+        out.setparams(params)
+        out.writeframes(samples.tobytes())
+    os.replace(partial, path)
+
+
 def at_volume(path: Path, volume: int) -> Path:
     """``path`` ที่ปรับเป็น ``volume`` เปอร์เซ็นต์ เก็บ cache ไว้ข้างกัน (winsound ปรับความดังไม่ได้)"""
     import numpy as np
@@ -233,9 +284,5 @@ def at_volume(path: Path, volume: int) -> Path:
         with wave.open(str(path)) as source:
             params, frames = source.getparams(), source.readframes(source.getnframes())
         samples = np.frombuffer(frames, np.int16).astype(np.float32) * (volume / 100)
-        partial = scaled.with_suffix('.tmp')  # ไฟล์ที่เขียนไม่จบต้องไม่ถูกนับเป็นไฟล์สมบูรณ์
-        with wave.open(str(partial), 'wb') as out:
-            out.setparams(params)
-            out.writeframes(np.clip(samples, -32768, 32767).astype(np.int16).tobytes())
-        os.replace(partial, scaled)
+        _write_wav(scaled, params, np.clip(samples, -32768, 32767).astype(np.int16))
     return scaled
